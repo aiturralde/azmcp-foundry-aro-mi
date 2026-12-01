@@ -1,5 +1,7 @@
 # Azure MCP Server on Azure Red Hat OpenShift
 
+**Guía paso a paso en español:** [Ejecutar Azure MCP en ARO](docs/guia-ejecucion.md).
+
 This document explains how to deploy the [Azure MCP Server 2.0-beta](https://mcr.microsoft.com/product/azure-sdk/azure-mcp) as a remote MCP server accessible over HTTPS to authenticated MCP clients.
 
 This repository deploys Azure MCP Server to an **existing Azure Red Hat OpenShift (ARO) cluster** using Workload Identity. It enables read-only Storage tools and requires Entra authentication for incoming requests.
