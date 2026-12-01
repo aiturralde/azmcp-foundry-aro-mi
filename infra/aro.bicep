@@ -8,9 +8,6 @@ param serviceManagementReference string = ''
 @description('Existing storage account resource ID')
 param storageResourceId string
 
-@description('Existing Foundry project resource ID; its managed identity must be enabled')
-param foundryProjectResourceId string
-
 @description('Public OIDC issuer of the existing ARO cluster')
 @minLength(1)
 param oidcIssuer string
@@ -19,7 +16,6 @@ param namespace string = 'azure-mcp'
 param serviceAccountName string = 'azure-mcp'
 
 var storageParts = split(storageResourceId, '/')
-var foundryParts = split(foundryProjectResourceId, '/')
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: identityName
@@ -57,16 +53,6 @@ module storageRoles 'modules/storage-role-assignment.bicep' = [for roleId in [
     roleDefinitionId: roleId
   }
 }]
-
-module foundryRole 'modules/foundry-role-assignment-entraapp.bicep' = {
-  name: 'aro-foundry-role'
-  scope: resourceGroup(foundryParts[2], foundryParts[4])
-  params: {
-    foundryProjectResourceId: foundryProjectResourceId
-    entraAppServicePrincipalObjectId: entraApp.outputs.entraAppServicePrincipalObjectId
-    entraAppRoleId: entraApp.outputs.entraAppRoleId
-  }
-}
 
 output AZURE_TENANT_ID string = tenant().tenantId
 output AZURE_CLIENT_ID string = identity.properties.clientId
