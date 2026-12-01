@@ -1,0 +1,142 @@
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: azure-mcp
+parameters:
+  - name: NAMESPACE
+    required: true
+  - name: AZURE_CLIENT_ID
+    required: true
+  - name: AZURE_TENANT_ID
+    required: true
+  - name: ENTRA_APP_CLIENT_ID
+    required: true
+  - name: IMAGE
+    value: mcr.microsoft.com/azure-sdk/azure-mcp:latest
+    required: true
+objects:
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: ${NAMESPACE}
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: azure-mcp
+      namespace: ${NAMESPACE}
+      annotations:
+        azure.workload.identity/client-id: ${AZURE_CLIENT_ID}
+        azure.workload.identity/tenant-id: ${AZURE_TENANT_ID}
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: azure-mcp
+      namespace: ${NAMESPACE}
+    spec:
+      replicas: 1
+      selector:
+        matchLabels:
+          app: azure-mcp
+      template:
+        metadata:
+          labels:
+            app: azure-mcp
+            azure.workload.identity/use: "true"
+        spec:
+          serviceAccountName: azure-mcp
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: azure-mcp
+              image: ${IMAGE}
+              imagePullPolicy: Always
+              args:
+                - --transport
+                - http
+                - --outgoing-auth-strategy
+                - UseHostingEnvironmentIdentity
+                - --mode
+                - all
+                - --read-only
+                - --namespace
+                - storage
+              ports:
+                - name: http
+                  containerPort: 8080
+              env:
+                - name: ASPNETCORE_ENVIRONMENT
+                  value: Production
+                - name: ASPNETCORE_URLS
+                  value: http://+:8080
+                - name: HOME
+                  value: /tmp
+                - name: AZURE_TOKEN_CREDENTIALS
+                  value: WorkloadIdentityCredential
+                - name: AZURE_MCP_INCLUDE_PRODUCTION_CREDENTIALS
+                  value: "true"
+                - name: AZURE_MCP_COLLECT_TELEMETRY
+                  value: "false"
+                - name: AzureAd__Instance
+                  value: https://login.microsoftonline.com/
+                - name: AzureAd__TenantId
+                  value: ${AZURE_TENANT_ID}
+                - name: AzureAd__ClientId
+                  value: ${ENTRA_APP_CLIENT_ID}
+                # The OpenShift router terminates TLS; the backend listens on HTTP.
+                - name: AZURE_MCP_DANGEROUSLY_DISABLE_HTTPS_REDIRECTION
+                  value: "true"
+                - name: AZURE_MCP_DANGEROUSLY_ENABLE_FORWARDED_HEADERS
+                  value: "true"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 512Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+              startupProbe:
+                tcpSocket:
+                  port: http
+                periodSeconds: 5
+                failureThreshold: 60
+              readinessProbe:
+                tcpSocket:
+                  port: http
+                periodSeconds: 10
+              livenessProbe:
+                tcpSocket:
+                  port: http
+                periodSeconds: 20
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: azure-mcp
+      namespace: ${NAMESPACE}
+    spec:
+      selector:
+        app: azure-mcp
+      ports:
+        - name: http
+          port: 8080
+          targetPort: http
+  - apiVersion: route.openshift.io/v1
+    kind: Route
+    metadata:
+      name: azure-mcp
+      namespace: ${NAMESPACE}
+    spec:
+      to:
+        kind: Service
+        name: azure-mcp
+      port:
+        targetPort: http
+      tls:
+        termination: edge
+        insecureEdgeTerminationPolicy: Redirect
+      wildcardPolicy: None
