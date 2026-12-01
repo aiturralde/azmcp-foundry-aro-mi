@@ -12,6 +12,8 @@ El repositorio implementa lo siguiente:
 2. [`openshift/azure-mcp.yaml`](../openshift/azure-mcp.yaml) crea el namespace, ServiceAccount, Deployment, Service y Route. Ejecuta una réplica de la imagen `mcr.microsoft.com/azure-sdk/azure-mcp:latest`, habilita las herramientas de `storage` en modo `--read-only` y desactiva la telemetría MCP.
 3. [`scripts/deploy-aro.ps1`](../scripts/deploy-aro.ps1) comprueba el contexto del clúster y los prerrequisitos de identidad, despliega Bicep, aplica los recursos de OpenShift y espera el rollout y la admisión de la Route.
 
+Los dos parámetros de grupo tienen funciones distintas: `-AroResourceGroup` localiza el recurso del clúster y `-ResourceGroup` selecciona el grupo para la identidad administrada y el despliegue ARM. **Pueden tener el mismo valor**: no hace falta crear otro grupo para MCP. La aplicación de Entra se crea a nivel de tenant y los roles se asignan sobre la cuenta de Storage.
+
 **No** crea el clúster ARO, la cuenta de Storage, el proyecto o agente de Microsoft Foundry, certificados, políticas de red ni Application Insights. Tampoco asigna automáticamente a Foundry el rol de la API; esa integración es un paso externo opcional descrito más adelante. No se requiere `azd` para este repositorio.
 
 Hay dos identidades distintas: la **aplicación/API de Entra** autentica las llamadas entrantes de los clientes; la **identidad administrada del servidor**, federada con el ServiceAccount, accede a Storage. Aunque el rol de aplicación se llame `Mcp.Tools.ReadWrite.All`, el manifiesto inicia el servidor con `--read-only`; las dos asignaciones de Storage creadas aquí también son de lectura. Revise permisos más amplios preexistentes si reutiliza una identidad.
@@ -24,13 +26,13 @@ La Route termina TLS en el router de OpenShift y redirige HTTP a HTTPS. Entre el
 
 - **Herramientas:** Git, PowerShell 7 o posterior, [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), su [compilador Bicep](https://learn.microsoft.com/azure/azure-resource-manager/bicep/install) y [`oc`](https://learn.microsoft.com/azure/openshift/tutorial-connect-cluster#install-the-openshift-cli). El despliegue necesita acceso al registro de la extensión Microsoft Graph de Bicep fijada en [`infra/bicepconfig.json`](../infra/bicepconfig.json).
 - **ARO:** clúster existente de tipo managed identity, con emisor OIDC HTTPS público y webhook `pod-identity-webhook` operativo. Un clúster antiguo basado en service principal no queda habilitado solo por asignar identidades a sus nodos; siga primero la [guía de Workload Identity para ARO](https://learn.microsoft.com/azure/openshift/howto-deploy-configure-application).
-- **Azure:** un grupo de recursos dedicado para MCP y una cuenta de Storage existente en el mismo tenant de Entra. El clúster y el grupo MCP deben pertenecer a la suscripción seleccionada; Storage puede estar en otra suscripción del mismo tenant.
-- **Permisos Azure:** crear despliegues ARM en el grupo MCP **y en el grupo de recursos de Storage**, crear la identidad y su credencial federada en el grupo MCP, y crear asignaciones de roles sobre la cuenta de Storage. Por ejemplo, Contributor en ambos grupos y Role Based Access Control Administrator en la cuenta de Storage cubren esas operaciones; aplique el mínimo privilegio según su organización.
+- **Azure:** un clúster ARO y una cuenta de Storage existentes. Esta guía usa una única suscripción para ARO, el despliegue MCP y Storage, y reutiliza el grupo que contiene el recurso del clúster. Este no es el grupo de infraestructura administrado por ARO; consulte la [definición del servicio](https://learn.microsoft.com/azure/openshift/openshift-service-definitions). El código también admite Storage en otra suscripción del mismo tenant con permisos adecuados, pero los ejemplos usan una sola.
+- **Permisos Azure:** crear despliegues ARM en el grupo donde se aloja la identidad MCP **y en el grupo de recursos de Storage**, crear la identidad y su credencial federada en el primero, y crear asignaciones de roles sobre la cuenta de Storage. Estos grupos pueden coincidir. Por ejemplo, Contributor en los ámbitos de ambos grupos y Role Based Access Control Administrator en la cuenta de Storage cubren esas operaciones; aplique el mínimo privilegio según su organización.
 - **Permisos Entra:** crear y actualizar aplicaciones y service principals mediante Microsoft Graph. Ser Owner de la suscripción no concede por sí solo esos permisos. Consulte [permisos para despliegues Bicep con Graph](https://learn.microsoft.com/graph/templates/bicep/concept-permissions-and-privileges) y las políticas de consentimiento del tenant.
 - **Permisos OpenShift:** crear namespaces, gestionar ServiceAccounts, Deployments, Services y Routes, leer `authentication/cluster` y consultar y observar los Deployments, incluido el webhook. No se requiere conceder SCC `anyuid` ni privilegios elevados.
 - **Red:** el equipo debe alcanzar las API de Azure y ARO. Los pods necesitan acceso a Microsoft Entra, Azure Resource Manager, Storage y al registro de imágenes; para Storage privado se necesitan DNS y conectividad privada. Entra debe poder alcanzar el descubrimiento y las claves OIDC públicas del clúster. La Route debe tener DNS, conectividad desde el cliente y un certificado de ingress confiable.
 
-Use un grupo MCP y una combinación de namespace e identidad dedicados para cada despliegue. La aplicación de Entra se identifica por el grupo MCP y el namespace; reutilizarlos para otro clúster puede compartir la aplicación. La credencial federada tiene un nombre fijo dentro de la identidad, por lo que reutilizar esa identidad para otro clúster puede reemplazar su emisor.
+No se requiere un grupo dedicado. Si varios clústeres comparten el grupo de despliegue, use una combinación de grupo y namespace distinta para cada clúster y un nombre de identidad exclusivo: la aplicación de Entra y el nombre del despliegue ARM dependen del grupo y namespace. La credencial federada tiene un nombre fijo dentro de la identidad, por lo que reutilizar esa identidad para otro clúster puede reemplazar su emisor.
 
 ## 3. Preparar el equipo y obtener el repositorio
 
@@ -65,26 +67,25 @@ La prueba debe terminar con `PASS`. Simula las llamadas a `az` y `oc`: comprueba
 
 ## 4. Configurar destinos e iniciar sesión
 
-Defina los datos de recursos **existentes**, excepto el grupo MCP, que puede crearse en el siguiente paso. No incluya contraseñas ni tokens en estas variables.
+Defina los datos de recursos **existentes**. `$aroResourceGroup` debe ser el grupo que contiene el recurso de ARO, no el grupo de infraestructura administrado por ARO. No incluya contraseñas ni tokens en estas variables.
 
 ```powershell
 $tenantId = "<TENANT_ID>"
-$subscriptionId = "<SUSCRIPCION_DE_ARO_Y_MCP>"
-$mcpResourceGroup = "<GRUPO_DE_RECURSOS_MCP>"
-$mcpLocation = "<REGION_AZURE>"
-$aroResourceGroup = "<GRUPO_DE_RECURSOS_ARO>"
+$subscriptionId = "<SUSCRIPCION_DE_ARO_MCP_Y_STORAGE>"
+$aroResourceGroup = "<GRUPO_QUE_CONTIENE_EL_RECURSO_ARO>"
 $aroClusterName = "<NOMBRE_DEL_CLUSTER_ARO>"
-$storageSubscriptionId = "<SUSCRIPCION_DE_STORAGE>"
 $storageResourceGroup = "<GRUPO_DE_RECURSOS_STORAGE>"
 $storageName = "<NOMBRE_DE_STORAGE>"
 $namespace = "azure-mcp"
 $identityName = "azure-mcp-$namespace"
-$storageResourceId = "/subscriptions/$storageSubscriptionId/resourceGroups/$storageResourceGroup/providers/Microsoft.Storage/storageAccounts/$storageName"
+$storageResourceId = "/subscriptions/$subscriptionId/resourceGroups/$storageResourceGroup/providers/Microsoft.Storage/storageAccounts/$storageName"
 ```
+
+El ejemplo pasa `$aroResourceGroup` a ambos parámetros del script y usa `$subscriptionId` para los tres recursos. Puede elegir otro grupo de despliegue existente en la misma suscripción, pero tendría que ajustar también los comandos de recuperación y diagnóstico que consultan ese grupo; no es necesario para este caso.
 
 El namespace puede cambiarse: debe tener de 1 a 63 caracteres, en minúsculas, con letras, números o guiones, y comenzar y terminar con una letra o número. Si se cambia, mantenga el mismo valor en el despliegue, las verificaciones y la limpieza. Use un nombre de identidad distinto por clúster/namespace.
 
-Inicie sesión en el tenant y seleccione la suscripción de ARO y MCP. Confirme además que la cuenta de Storage consultada coincide con el ID construido:
+Inicie sesión en el tenant y seleccione la suscripción de ARO, MCP y Storage. Confirme además que la cuenta de Storage consultada coincide con el ID construido:
 
 ```powershell
 az login --tenant $tenantId
@@ -99,19 +100,18 @@ if ($account.id -ne $subscriptionId -or $account.tenantId -ne $tenantId) {
 }
 $account | Select-Object id,tenantId,name
 $actualStorageId = az storage account show --name $storageName --resource-group $storageResourceGroup `
-  --subscription $storageSubscriptionId --query id -o tsv
+  --subscription $subscriptionId --query id -o tsv
 if ($LASTEXITCODE -ne 0 -or $actualStorageId -ne $storageResourceId) {
   throw "No se pudo confirmar la cuenta de Storage indicada."
 }
 $storageResourceId
 ```
 
-Si el grupo MCP aún no existe, créelo en una región adecuada. Este comando **crea o actualiza** el grupo indicado; no use el grupo de infraestructura administrado por ARO ni un grupo que no haya revisado.
+Compruebe que el grupo existente es el esperado. Este comando solo lo consulta: no crea ni actualiza ningún grupo.
 
 ```powershell
-az group create --name $mcpResourceGroup --location $mcpLocation `
-  --subscription $subscriptionId -o table
-if ($LASTEXITCODE -ne 0) { throw "No se pudo crear el grupo MCP." }
+az group show --name $aroResourceGroup --subscription $subscriptionId -o table
+if ($LASTEXITCODE -ne 0) { throw "No se encontró el grupo que contiene ARO." }
 ```
 
 Obtenga la URL de la API de ARO e inicie sesión con el método de autenticación de su organización. No copie tokens en archivos compartidos.
@@ -143,7 +143,7 @@ El siguiente comando crea o actualiza los recursos descritos en el alcance. Si f
 ```powershell
 $deployment = $null
 $deployment = & .\scripts\deploy-aro.ps1 `
-  -ResourceGroup $mcpResourceGroup `
+  -ResourceGroup $aroResourceGroup `
   -AroResourceGroup $aroResourceGroup `
   -AroClusterName $aroClusterName `
   -StorageResourceId $storageResourceId `
@@ -164,10 +164,10 @@ El resultado contiene `MCP_SERVER_URL`, `ENTRA_APP_CLIENT_ID`, `ENTRA_APP_OBJECT
 
 Para actualizar, vuelva a ejecutar el comando con el mismo grupo, namespace e identidad. El script reinicia el Deployment para actualizar los pods; no cambia el contexto de `oc` ni la suscripción seleccionada. La etiqueta `latest` es mutable: la compatibilidad de una versión futura de la imagen no queda garantizada por el repositorio.
 
-Si perdió la variable `$deployment`, restablezca primero los valores de la sección 4, vuelva a iniciar sesión y compruebe el contexto de ARO, sin volver a crear el grupo. Luego reconstruya el resultado de un despliegue ARM exitoso:
+Si perdió la variable `$deployment`, restablezca primero los valores de la sección 4, vuelva a iniciar sesión y compruebe el contexto de ARO. Luego reconstruya el resultado de un despliegue ARM exitoso:
 
 ```powershell
-$armJson = az deployment group show --name $namespace --resource-group $mcpResourceGroup `
+$armJson = az deployment group show --name $namespace --resource-group $aroResourceGroup `
   --subscription $subscriptionId -o json
 if ($LASTEXITCODE -ne 0) { throw "No se encontró el despliegue ARM." }
 $arm = $armJson | ConvertFrom-Json -ErrorAction Stop
@@ -222,10 +222,10 @@ La [documentación de VS Code](https://code.visualstudio.com/docs/agent-customiz
 
 Esta integración **no está automatizada por este repositorio**. Se necesita un proyecto y agente de Foundry existentes, permisos para crear la conexión y una identidad administrada del proyecto habilitada. Foundry debe poder alcanzar la Route y confiar en su certificado. El servidor accede a Storage con su propia identidad; la identidad de Foundry necesita autorización **entrante** sobre la API de Entra, no los roles de Storage del servidor.
 
-1. Obtenga el ID de objeto de la identidad administrada del proyecto y los datos del service principal de la API. El siguiente ejemplo usa la identidad asignada por el sistema del proyecto; si el proyecto utiliza otra configuración, obtenga el principal que Foundry usará de su administrador.
+1. Obtenga el ID de objeto de la identidad administrada del proyecto y los datos del service principal de la API. El siguiente ejemplo usa la identidad asignada por el sistema de un proyecto en `$subscriptionId`; si el proyecto utiliza otra configuración, obtenga el principal que Foundry usará de su administrador.
 
    ```powershell
-   $foundryProjectId = "/subscriptions/<SUSCRIPCION>/resourceGroups/<GRUPO>/providers/Microsoft.CognitiveServices/accounts/<CUENTA>/projects/<PROYECTO>"
+   $foundryProjectId = "/subscriptions/$subscriptionId/resourceGroups/<GRUPO>/providers/Microsoft.CognitiveServices/accounts/<CUENTA>/projects/<PROYECTO>"
    $foundryPrincipalId = az resource show --ids $foundryProjectId --api-version 2025-04-01-preview `
      --query identity.principalId -o tsv
    if ($LASTEXITCODE -ne 0 -or -not $foundryPrincipalId) { throw "No se encontró la identidad administrada del proyecto." }
@@ -276,7 +276,7 @@ Para inspeccionar la credencial federada del despliegue:
 
 ```powershell
 az identity federated-credential show --name aro-service-account --identity-name $identityName `
-  --resource-group $mcpResourceGroup --subscription $subscriptionId -o json
+  --resource-group $aroResourceGroup --subscription $subscriptionId -o json
 ```
 
 ## 9. Limpieza
@@ -293,7 +293,8 @@ if ($LASTEXITCODE -ne 0 -or -not $currentApi -or $currentApi.TrimEnd('/') -ne $a
 $identityPrincipalId = az identity show --ids $deployment.MANAGED_IDENTITY_RESOURCE_ID --query principalId -o tsv
 if ($LASTEXITCODE -ne 0 -or -not $identityPrincipalId) { throw "No se encontró la identidad administrada." }
 az role assignment list --all --assignee-object-id $identityPrincipalId --scope $storageResourceId `
-  --subscription $storageSubscriptionId --query "[].{id:id,role:roleDefinitionName,scope:scope}" -o json
+  --subscription $subscriptionId --query "[].{id:id,role:roleDefinitionName,scope:scope}" -o json
+if ($LASTEXITCODE -ne 0) { throw "No se pudieron consultar las asignaciones de Storage." }
 ```
 
 Elimine los recursos MCP y, **solo después de verificar los IDs**, las dos asignaciones creadas en la cuenta de Storage. Sustituya cada marcador por el ID completo de la asignación correspondiente; no use una eliminación masiva por rol o principal. Si hay duplicados y no puede identificar las asignaciones de este despliegue sin ambigüedad, investigue antes de borrarlas.
@@ -311,4 +312,4 @@ az ad app delete --id $deployment.ENTRA_APP_OBJECT_ID
 if ($LASTEXITCODE -ne 0) { throw "No se pudo eliminar la aplicación de Entra." }
 ```
 
-Eliminar la identidad elimina su credencial federada. Eliminar el registro de aplicación afecta a su service principal y a las autorizaciones de clientes, incluida la de Foundry si se creó. El namespace y el grupo MCP se dejan intactos: elimínelos solo después de comprobar que son dedicados y que no contienen otros recursos. El historial de despliegue ARM no elimina los recursos desplegados. **No elimine el clúster ARO ni la cuenta de Storage** como parte de esta limpieza.
+Eliminar la identidad elimina su credencial federada. Eliminar el registro de aplicación afecta a su service principal y a las autorizaciones de clientes, incluida la de Foundry si se creó. El namespace se deja intacto: elimínelo solo si es dedicado y no contiene otros recursos. El historial de despliegue ARM no elimina los recursos desplegados. **No elimine el grupo compartido que contiene ARO, el clúster ni la cuenta de Storage** como parte de esta limpieza.
