@@ -45,8 +45,7 @@ module entraApp 'modules/entra-app.bicep' = {
   }
 }
 
-// Reuse the storage role module; acaPrincipalId also accepts a user-assigned identity.
-module storageRoles 'modules/aca-role-assignment-resource-storage.bicep' = [for roleId in [
+module storageRoles 'modules/storage-role-assignment.bicep' = [for roleId in [
   'acdd72a7-3385-48ef-bd42-f606fba81ae7'
   '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
 ]: {
@@ -54,7 +53,7 @@ module storageRoles 'modules/aca-role-assignment-resource-storage.bicep' = [for 
   scope: resourceGroup(storageParts[2], storageParts[4])
   params: {
     storageResourceId: storageResourceId
-    acaPrincipalId: identity.properties.principalId
+    principalId: identity.properties.principalId
     roleDefinitionId: roleId
   }
 }]

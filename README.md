@@ -1,16 +1,16 @@
-# Azure MCP Server - ARO or ACA with Managed Identity
+# Azure MCP Server on Azure Red Hat OpenShift
 
 This document explains how to deploy the [Azure MCP Server 2.0-beta](https://mcr.microsoft.com/product/azure-sdk/azure-mcp) as a remote MCP server accessible over HTTPS. This enables AI agents from [Microsoft Foundry](https://azure.microsoft.com/products/ai-foundry) and [Microsoft Copilot Studio](https://www.microsoft.com/microsoft-copilot/microsoft-copilot-studio) to securely invoke MCP tool calls that perform Azure operations on your behalf.
 
-This repository supports two deployment targets: an **existing Azure Red Hat OpenShift (ARO) cluster**, using Workload Identity, or **Azure Container Apps (ACA)**, using the original Azure Developer CLI (`azd`) template. Both enable read-only Storage tools and require Entra authentication for incoming requests.
+This repository deploys Azure MCP Server to an **existing Azure Red Hat OpenShift (ARO) cluster** using Workload Identity. It enables read-only Storage tools and requires Entra authentication for incoming requests.
 
 ## Deploy to an existing ARO cluster
 
-The ARO flow does **not** create or modify the cluster configuration and does **not** deploy ACA. It targets Azure public cloud. Run the following commands from the repository root in **PowerShell 7+** (Windows, Linux, or macOS).
+The deployment does **not** create or modify the cluster configuration. It targets Azure public cloud. Run the following commands from the repository root in **PowerShell 7+** (Windows, Linux, or macOS).
 
 ### ARO prerequisites
 
-- Azure CLI (`az`), its Bicep compiler (`az bicep install`, or `az bicep upgrade` for an existing installation), and the OpenShift CLI (`oc`) on `PATH`. `azd` is not required for ARO.
+- Azure CLI (`az`), its Bicep compiler (`az bicep install`, or `az bicep upgrade` for an existing installation), and the OpenShift CLI (`oc`) on `PATH`.
 - An existing ARO **managed identity cluster** with a public HTTPS OIDC issuer and a working `pod-identity-webhook` in `openshift-cloud-credential-operator`. See [Microsoft's ARO Workload Identity setup](https://learn.microsoft.com/azure/openshift/howto-deploy-configure-application). Older service-principal clusters without these capabilities are **not supported by this flow**; configure a supported cluster first. Merely assigning a managed identity to ARO nodes is not sufficient.
 - An Azure resource group for the MCP identity and deployment, an existing Storage Account, and an existing Microsoft Foundry project with its managed identity enabled. All must be in the same Entra tenant. The ARO cluster and MCP resource group must be in the selected Azure subscription; Storage and Foundry may be in other subscriptions where you have permissions.
 - Azure permissions to create user-assigned managed identities and deployments in the MCP resource group, and to assign **Reader** and **Storage Blob Data Reader** at the target Storage Account (for example, Contributor plus Role Based Access Control Administrator at the appropriate scopes).
@@ -95,61 +95,15 @@ az identity delete --resource-group "rg-azure-mcp" --name "azure-mcp-azure-mcp"
 az ad app delete --id "<ENTRA_APP_OBJECT_ID from deployment output>"
 ```
 
-Also delete the two Storage RBAC assignments for the deleted identity from **Storage Account > Access control (IAM)**. Deleting the Entra application removes its associated service principal/app-role grants; deleting the managed identity removes its federated credential. Delete the namespace only if it was dedicated to MCP and contains nothing else. ARM deployment-history deletion does not delete deployed resources. Do **not** delete the ARO cluster, Storage Account or Foundry project, and do not use `azd down` for the ARO flow.
+Also delete the two Storage RBAC assignments for the deleted identity from **Storage Account > Access control (IAM)**. Deleting the Entra application removes its associated service principal/app-role grants; deleting the managed identity removes its federated credential. Delete the namespace only if it was dedicated to MCP and contains nothing else. ARM deployment-history deletion does not delete deployed resources. Do **not** delete the ARO cluster, Storage Account or Foundry project.
 
 > If you have feedback for this template, please open an issue in the [microsoft/mcp](https://github.com/microsoft/mcp) repo.
 
-## ACA prerequisites
-
-- Azure subscription with **Owner** or **User Access Administrator** permissions
-- [Azure Developer CLI (azd)](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd)
-- The list of Azure MCP Server tool areas (namespaces) you wish to enable (see [azmcp-commands.md](https://github.com/microsoft/mcp/blob/main/servers/Azure.Mcp.Server/docs/azmcp-commands.md)). This reference template uses the `storage` namespace
-
-## ACA quick start (original flow)
-
-This reference template deploys the Azure MCP Server with **read-only** Azure Storage tools enabled, accessible over HTTPS transport. For details on customizing server startup flags and configuration, see [Azure MCP Server documentation](https://github.com/microsoft/mcp/blob/main/servers/Azure.Mcp.Server/docs/azmcp-commands.md).
-
-```bash
-azd up
-```
-
-You'll be prompted for:
-- **Storage Account Resource ID** - The Azure resource ID of the storage account the MCP server will access
-- **Microsoft Foundry Project Resource ID** - The Azure resource ID of the Microsoft Foundry project for agent integration
-
-## What Gets Deployed on ACA
-
-- **Container App** - Runs Azure MCP Server with storage namespace
-- **Role Assignments** - Container App managed identity granted roles for outbound authentication to the storage account specified by the input storage resource ID:
-  - Reader (read-only access to storage account properties)
-  - Storage Blob Data Reader (read-only access to blob data)
-- **Entra App Registration** - For incoming OAuth 2.0 authentication from clients (e.g., agents) with `Mcp.Tools.ReadWrite.All` role. This role is assigned to the managed identity of the Microsoft Foundry project specified by the input Microsoft Foundry resource ID
-- **Application Insights** - Telemetry and monitoring
-
-### Deployment Outputs
-
-After deployment, retrieve `azd` outputs:
-
-```bash
-azd env get-values
-```
-
-Among the output there are useful values for the subsequent steps. Here is an example of these values.
-
-```
-CONTAINER_APP_URL="https://azure-mcp-storage-server.wonderfulazmcp-a9561afd.eastus2.azurecontainerapps.io"
-ENTRA_APP_CLIENT_ID="c3248eaf-3bdd-4ca7-9483-4fcf213e4d4d"
-ENTRA_APP_IDENTIFIER_URI="api://c3248eaf-3bdd-4ca7-9483-4fcf213e4d4d"
-ENTRA_APP_OBJECT_ID="a89055df-ccfc-4aef-a7c6-9561bc4c5386"
-ENTRA_APP_ROLE_ID="3e60879b-a1bd-5faf-bb8c-cb55e3bfeeb8"
-ENTRA_APP_SERVICE_PRINCIPAL_ID="31b42369-583b-40b7-a535-ad343f75e463"
-```
-
 ## Using Azure MCP Server from Microsoft Foundry Agent
 
-Once deployed, connect your Microsoft Foundry agent to the Azure MCP Server running on ARO or Azure Container Apps. The agent will authenticate using its managed identity and gain access to the configured Azure Storage tools.
+Once deployed, connect your Microsoft Foundry agent to the Azure MCP Server running on ARO. The agent will authenticate using its managed identity and gain access to the configured Azure Storage tools.
 
-1. Get the server URL: `MCP_SERVER_URL` from the ARO script, or `CONTAINER_APP_URL` from `azd` for ACA.
+1. Get `MCP_SERVER_URL` from the deployment script output.
 2. Get `ENTRA_APP_CLIENT_ID` from the same deployment output.
 3. Navigate to your Foundry project: https://ai.azure.com/nextgen
 4. Go to **Build** → **Create agent**
@@ -164,24 +118,13 @@ Once deployed, connect your Microsoft Foundry agent to the Azure MCP Server runn
 
 Your agent is now ready to assist you! It can answer your questions and leverage tools from the Azure MCP Server to perform Azure operations on your behalf.
 
-## ACA clean up
-
-```bash
-azd down
-```
-
 ## Template Structure
 
-The separate ARO entry points are **`scripts/deploy-aro.ps1`**, **`infra/aro.bicep`** and **`openshift/azure-mcp.yaml`**. They reuse the existing Entra, Foundry app-role and Storage RBAC modules; `azure.yaml` and the ACA deployment remain unchanged.
+The deployment entry points are **`scripts/deploy-aro.ps1`**, **`infra/aro.bicep`** and **`openshift/azure-mcp.yaml`**. The Bicep deployment uses the following modules:
 
-The `azd` template consists of the following Bicep modules:
-
-- **`main.bicep`** - Orchestrates the deployment of all resources
-- **`aca-infrastructure.bicep`** - Deploys Container App hosting the Azure MCP Server
-- **`aca-role-assignment-resource-storage.bicep`** - Assigns Azure storage RBAC roles to the Container App managed identity on the storage account specified by the input storage resource ID
-- **`entra-app.bicep`** - Creates Entra App registration with custom app role for OAuth 2.0 authentication
-- **`foundry-role-assignment-entraapp.bicep`** - Assigns Entra App role to the managed identity of the Microsoft Foundry project specified by the input Microsoft Foundry resource ID for the Azure MCP Server access
-- **`application-insights.bicep`** - Deploys Application Insights for telemetry and monitoring (conditional deployment)
+- **`storage-role-assignment.bicep`** - Grants the workload managed identity read-only roles on the specified Storage Account.
+- **`entra-app.bicep`** - Creates the Entra application with a custom app role for incoming OAuth 2.0 authentication.
+- **`foundry-role-assignment-entraapp.bicep`** - Assigns the app role to the Foundry project managed identity.
 
 ## Common Errors
 
@@ -197,19 +140,7 @@ The `azd` template consists of the following Bicep modules:
 }
 ```
 
-This occurs when deploying (`azd up`) an Entra app registration without a `serviceManagementReference`. The Microsoft Graph API requires this field if your organization requires a Service Tree ID that the app should be attributed to.
+This occurs when deploying an Entra app registration without a `serviceManagementReference`. The Microsoft Graph API requires this field if your organization requires a Service Tree ID that the app should be attributed to.
 
-**Fix:** Pass the GUID via the `serviceManagementReference` parameter. Add it to [infra/main.parameters.json](infra/main.parameters.json):
-
-```json
-{
-  "parameters": {
-    "serviceManagementReference": {
-      "value": "<your-guid>"
-    }
-  }
-}
-```
-
-Then re-run `azd up`.
+**Fix:** Re-run `scripts/deploy-aro.ps1` with the same parameters and add `-ServiceManagementReference "<your-guid>"`.
 
