@@ -89,7 +89,6 @@ $parameters = @{
     AroResourceGroup = 'aro-rg'
     AroClusterName = 'aro'
     StorageResourceId = '/subscriptions/sub/resourceGroups/storage-rg/providers/Microsoft.Storage/storageAccounts/storage'
-    FoundryProjectResourceId = '/subscriptions/sub/resourceGroups/foundry-rg/providers/Microsoft.CognitiveServices/accounts/account/projects/project'
     Namespace = 'custom-mcp'
     Image = 'registry.example.com/mcp@sha256:test'
 }
@@ -99,6 +98,8 @@ Assert-True ($result.MCP_SERVER_URL -eq 'https://mcp.apps.example.com') 'The adm
 Assert-True ($result.ENTRA_APP_CLIENT_ID -eq 'inbound-client') 'The audience must be the incoming API identity, not the outgoing identity.'
 Assert-True (($testState.AppliedManifest | ConvertFrom-Json).kind -eq 'List') 'The processed manifest must reach oc apply through stdin.'
 $deploymentCall = @($testState.Calls | Where-Object { $_.Tool -eq 'az' -and $_.Arguments[0] -eq 'deployment' })[0]
+$parameterNames = @($deploymentCall.Arguments | Where-Object { $_ -match '^[a-zA-Z]+=' } | ForEach-Object { ($_ -split '=', 2)[0] } | Sort-Object)
+Assert-True (($parameterNames -join ',') -eq 'identityName,namespace,oidcIssuer,serviceManagementReference,storageResourceId') 'The Azure deployment must only receive the parameters needed to host the server.'
 Assert-True ($deploymentCall.Arguments -contains 'namespace=custom-mcp') 'Federation must use the requested namespace.'
 Assert-True ($deploymentCall.Arguments -contains 'identityName=azure-mcp-custom-mcp') 'Namespaces must have separate default identities.'
 $processCall = @($testState.Calls | Where-Object { $_.Tool -eq 'oc' -and $_.Arguments -contains 'process' })[0]

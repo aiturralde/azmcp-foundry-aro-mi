@@ -7,9 +7,6 @@ param(
     [Parameter(Mandatory)]
     [ValidatePattern('(?i)^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Storage/storageAccounts/[^/]+$')]
     [string] $StorageResourceId,
-    [Parameter(Mandatory)]
-    [ValidatePattern('(?i)^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.CognitiveServices/accounts/[^/]+/projects/[^/]+$')]
-    [string] $FoundryProjectResourceId,
     [ValidateLength(1,63)]
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')]
     [string] $Namespace = 'azure-mcp',
@@ -69,7 +66,7 @@ $deployment = (Invoke-Tool az @(
     '--resource-group', $ResourceGroup, '--subscription', $subscriptionId,
     '--template-file', (Join-Path $root 'infra\aro.bicep'),
     '--parameters', "storageResourceId=$StorageResourceId",
-    "foundryProjectResourceId=$FoundryProjectResourceId", "oidcIssuer=$issuer",
+    "oidcIssuer=$issuer",
     "namespace=$Namespace", "identityName=$IdentityName",
     "serviceManagementReference=$ServiceManagementReference",
     '--only-show-errors', '-o', 'json'
